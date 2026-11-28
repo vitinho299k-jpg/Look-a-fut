@@ -1,11 +1,11 @@
 const crypto=require('crypto'),http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
 const DBF=path.join(__dirname,'players.json');let db={};try{db=JSON.parse(fs.readFileSync(DBF))}catch(e){}
 const saveDb=()=>fs.writeFile(DBF,JSON.stringify(db),()=>{});
-db._t=db._t||{};
+db._t=db._t||{};db._n=db._n||{};
 const ROSTER=[['toninho','luk','pri','caio','zeca','dudu'],['bia','tato','nina','maya','lia','rafa'],['bruna','kaue','duda','theo','jade'],['tavinho','valquiria','trovao','sombra'],['astro','aurora','omega']],ODDS=[55,28,12,4,1],ALL=ROSTER.flat();
 const key=u=>'u:'+u.toLowerCase(),hash=(p,s)=>crypto.scryptSync(p,s,32).toString('hex');
 function mkAcc(user,pass,owner){const salt=crypto.randomBytes(8).toString('hex');return{user,salt,hash:hash(pass,salt),elo:1000,spins:3,owned:owner?ALL.slice():['luk'],ch:'luk',owner:!!owner,lm:0}}
-if(process.env.OWNER_USER&&process.env.OWNER_PASS){const k=key(process.env.OWNER_USER),o=db[k],n=mkAcc(process.env.OWNER_USER,process.env.OWNER_PASS,true);if(o){n.elo=o.elo;n.ch=o.ch}db[k]=n;saveDb()}
+if(process.env.OWNER_USER&&process.env.OWNER_PASS){const k=key(process.env.OWNER_USER),o=db[k],n=mkAcc(process.env.OWNER_USER,process.env.OWNER_PASS,true);if(o){n.elo=o.elo;n.ch=o.ch}db[k]=n;db._n[process.env.OWNER_USER.toLowerCase()]=k;if(process.env.OWNER_EMAIL)db._n[process.env.OWNER_EMAIL.toLowerCase()]=k;saveDb()}
 const pub=(a,tok)=>({t:'acct',user:a.user,owner:a.owner,owned:a.owned,spins:a.spins,ch:a.ch,elo:a.elo,token:tok});
 const S=(w,o)=>{if(w&&w.readyState===1)w.send(JSON.stringify(o))};
 function bind(ws,k,tok){ws.acc=true;ws.pid=k;ws.name=db[k].user;S(ws,pub(db[k],tok))}
@@ -30,11 +30,14 @@ function elo(r,m){const [a,b]=m.sc,tm=m.tm;
  saveDb()}
 wss.on('connection',ws=>{
  ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch(e){return}
-  if(m.t==='reg'||m.t==='login'){const u=String(m.user||'').trim(),p=String(m.pass||'');
-   if(!/^[A-Za-z0-9_]{3,14}$/.test(u))return S(ws,{t:'aerr',e:'Usuário: 3 a 14 letras, números ou _.'});
-   const k=key(u),a=db[k];
-   if(m.t==='reg'){if(a)return S(ws,{t:'aerr',e:'Esse usuário já existe.'});if(p.length<4)return S(ws,{t:'aerr',e:'Senha: mínimo 4 caracteres.'});db[k]=mkAcc(u,p,false)}
-   else if(!a||hash(p,a.salt)!==a.hash)return S(ws,{t:'aerr',e:'Usuário ou senha incorretos.'});
+  if(m.t==='reg'||m.t==='login'){const em=String(m.email||'').trim().toLowerCase(),nm=String(m.name||'').trim(),p=String(m.pass||''),id=String(m.id||'').trim().toLowerCase();let k;
+   if(m.t==='reg'){
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)||em.length>60)return S(ws,{t:'aerr',e:'E-mail inválido.'});
+    if(!/^[A-Za-z0-9_]{3,14}$/.test(nm))return S(ws,{t:'aerr',e:'Nome: 3 a 14 letras, números ou _.'});
+    if(p.length<4)return S(ws,{t:'aerr',e:'Senha: mínimo 4 caracteres.'});
+    k='u:'+em;if(db[k]||db._n[em]||db._n[nm.toLowerCase()])return S(ws,{t:'aerr',e:'E-mail ou nome já cadastrado.'});
+    db[k]=mkAcc(nm,p,false);db._n[nm.toLowerCase()]=k}
+   else{k=db._n[id]||'u:'+id;const a=db[k];if(!a||hash(p,a.salt)!==a.hash)return S(ws,{t:'aerr',e:'Dados incorretos.'})}
    const tok=crypto.randomBytes(16).toString('hex');db._t[tok]=k;saveDb();bind(ws,k,tok);return}
   if(m.t==='auth'){const k=db._t[m.token];if(!k||!db[k])return S(ws,{t:'aerr',e:'Sessão expirada.',x:1});bind(ws,k,m.token);return}
   if(m.t==='logout'){ws.acc=false;ws.pid=null;return}
