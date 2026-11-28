@@ -1,11 +1,18 @@
-const http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
+const crypto=require('crypto'),http=require('http'),fs=require('fs'),path=require('path'),{WebSocketServer}=require('ws');
 const DBF=path.join(__dirname,'players.json');let db={};try{db=JSON.parse(fs.readFileSync(DBF))}catch(e){}
 const saveDb=()=>fs.writeFile(DBF,JSON.stringify(db),()=>{});
+db._t=db._t||{};
+const ROSTER=[['toninho','luk','pri','caio','zeca','dudu'],['bia','tato','nina','maya','lia','rafa'],['bruna','kaue','duda','theo','jade'],['tavinho','valquiria','trovao','sombra'],['astro','aurora','omega']],ODDS=[55,28,12,4,1],ALL=ROSTER.flat();
+const key=u=>'u:'+u.toLowerCase(),hash=(p,s)=>crypto.scryptSync(p,s,32).toString('hex');
+function mkAcc(user,pass,owner){const salt=crypto.randomBytes(8).toString('hex');return{user,salt,hash:hash(pass,salt),elo:1000,spins:3,owned:owner?ALL.slice():['luk'],ch:'luk',owner:!!owner,lm:0}}
+if(process.env.OWNER_USER&&process.env.OWNER_PASS){const k=key(process.env.OWNER_USER),o=db[k],n=mkAcc(process.env.OWNER_USER,process.env.OWNER_PASS,true);if(o){n.elo=o.elo;n.ch=o.ch}db[k]=n;saveDb()}
+const pub=(a,tok)=>({t:'acct',user:a.user,owner:a.owner,owned:a.owned,spins:a.spins,ch:a.ch,elo:a.elo,token:tok});
+const S=(w,o)=>{if(w&&w.readyState===1)w.send(JSON.stringify(o))};
+function bind(ws,k,tok){ws.acc=true;ws.pid=k;ws.name=db[k].user;S(ws,pub(db[k],tok))}
 const IDX=['index.html','public/index.html'].map(f=>path.join(__dirname,f)).find(f=>fs.existsSync(f));
 const srv=http.createServer((q,r)=>fs.readFile(IDX,(e,d)=>{r.writeHead(e?500:200,{'Content-Type':'text/html; charset=utf-8'});r.end(d||'erro')}));
 const wss=new WebSocketServer({server:srv});
 const rooms={},queues={};
-const S=(w,o)=>{if(w&&w.readyState===1)w.send(JSON.stringify(o))};
 const code=()=>{let c;do c=Math.random().toString(36).slice(2,6).toUpperCase();while(rooms[c]);return c};
 const live=r=>r.m.filter(Boolean);
 function push(r,x){const m=live(r).map(w=>({name:w.name,ch:w.ch,elo:db[w.pid].elo}));for(const w of live(r))S(w,{t:'room',code:r.code,i:r.m.indexOf(w),m,n:r.n,ranked:r.ranked,...x})}
@@ -23,8 +30,23 @@ function elo(r,m){const [a,b]=m.sc,tm=m.tm;
  saveDb()}
 wss.on('connection',ws=>{
  ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch(e){return}
-  if(m.t==='hello'){ws.pid=String(m.id).slice(0,40);ws.name=String(m.name||'Jogador').slice(0,14);ws.ch=m.ch;db[ws.pid]=db[ws.pid]||{elo:1000};S(ws,{t:'me',elo:db[ws.pid].elo});return}
+  if(m.t==='reg'||m.t==='login'){const u=String(m.user||'').trim(),p=String(m.pass||'');
+   if(!/^[A-Za-z0-9_]{3,14}$/.test(u))return S(ws,{t:'aerr',e:'Usuário: 3 a 14 letras, números ou _.'});
+   const k=key(u),a=db[k];
+   if(m.t==='reg'){if(a)return S(ws,{t:'aerr',e:'Esse usuário já existe.'});if(p.length<4)return S(ws,{t:'aerr',e:'Senha: mínimo 4 caracteres.'});db[k]=mkAcc(u,p,false)}
+   else if(!a||hash(p,a.salt)!==a.hash)return S(ws,{t:'aerr',e:'Usuário ou senha incorretos.'});
+   const tok=crypto.randomBytes(16).toString('hex');db._t[tok]=k;saveDb();bind(ws,k,tok);return}
+  if(m.t==='auth'){const k=db._t[m.token];if(!k||!db[k])return S(ws,{t:'aerr',e:'Sessão expirada.',x:1});bind(ws,k,m.token);return}
+  if(m.t==='logout'){ws.acc=false;ws.pid=null;return}
+  if(m.t==='hello'){if(!ws.acc){ws.pid='g:'+String(m.id).slice(0,40);db[ws.pid]=db[ws.pid]||{elo:1000}}
+   const a=db[ws.pid];ws.name=ws.acc?a.user:String(m.name||'Jogador').slice(0,14);ws.ch=ws.acc&&!a.owned.includes(m.ch)?'luk':m.ch;S(ws,{t:'me',elo:a.elo});return}
   if(!ws.pid)return;
+  if(m.t==='setch'){const a=db[ws.pid];if(ws.acc&&a.owned.includes(m.ch)){a.ch=m.ch;ws.ch=m.ch;saveDb()}return}
+  if(m.t==='mvp'){const a=db[ws.pid];if(ws.acc&&Date.now()-a.lm>100000){a.lm=Date.now();a.spins++;saveDb();S(ws,pub(a))}return}
+  if(m.t==='spin'){if(!ws.acc)return;const a=db[ws.pid];if(!a.owner&&a.spins<1)return S(ws,{t:'aerr',e:'Sem giros.'});if(!a.owner)a.spins--;
+   let x=Math.random()*100,q=0;while(q<4&&x>=ODDS[q]){x-=ODDS[q];q++}
+   const l=ROSTER[q],id=l[Math.floor(Math.random()*l.length)],dup=a.owned.includes(id);if(!dup)a.owned.push(id);saveDb();
+   S(ws,{t:'spun',id,dup,spins:a.spins,owner:a.owner});return}
   const r=ws.room,n=Math.max(1,Math.min(5,(m.n|0)||3));
   if(m.t==='create'){leave(ws);const c=code();rooms[c]={code:c,m:[ws],n,ranked:false,started:false};ws.room=rooms[c];push(ws.room)}
   else if(m.t==='join'){leave(ws);const x=rooms[m.code];
